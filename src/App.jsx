@@ -2587,6 +2587,199 @@ const AdminUsers = ({ users, orders, setUsers }) => {
 //  ADMIN: CUENTAS BANCARIAS
 // ═══════════════════════════════════════════════════════════════
 // ═══════════════════════════════════════════════════════════════
+//  ADMIN: SALDOS POR CLIENTE (crédito / contado / atrasos)
+// ═══════════════════════════════════════════════════════════════
+const daysBetween = (a, b) =>
+  Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 86400000);
+
+// Calcula cuánto debe un pedido y cuánto debería llevar pagado a la fecha de corte
+const orderDebtInfo = (o, cutoff) => {
+  const saldo = o.saldoPendiente ?? o.total;
+  if (o.type === "credito") {
+    const weeks = o.semanasTotal || 1;
+    const abono = weekAbono(o.total, weeks);
+    const first = o.firstPayDate || nextSaturday(o.date);
+    const due = cutoff < first ? 0 : Math.min(weeks, Math.floor(daysBetween(first, cutoff) / 7) + 1);
+    const expected = Math.min(o.total, due * abono);
+    const paid = o.total - saldo;
+    const atraso = Math.max(0, Math.min(saldo, expected - paid));
+    return { saldo, abono, first, due, weeks, expected, paid, atraso, vencido: atraso > 0 };
+  }
+  const vencido = !!o.payDueDate && o.payDueDate < cutoff;
+  return { saldo, atraso: vencido ? saldo : 0, vencido, dueDate: o.payDueDate };
+};
+
+const AdminBalances = ({ orders, users }) => {
+  const [cutoff, setCutoff] = useState(today());
+  const [search, setSearch] = useState("");
+  const [onlyLate, setOnlyLate] = useState(false);
+  const [open, setOpen] = useState({});
+
+  // Agrupar pedidos con saldo por cliente
+  const rows = users.map(u => {
+    const list = orders
+      .filter(o => o.userId === u.id && (o.status === "activo" || o.status === "pendiente_pago") && (o.saldoPendiente ?? o.total) > 0)
+      .map(o => ({ o, info: orderDebtInfo(o, cutoff) }));
+    const credit = list.filter(x => x.o.type === "credito");
+    const cash = list.filter(x => x.o.type !== "credito");
+    const sum = arr => arr.reduce((s, x) => s + x.info.saldo, 0);
+    const late = list.filter(x => x.info.vencido);
+    return {
+      user: u, list, credit, cash, late,
+      creditTotal: sum(credit), cashTotal: sum(cash),
+      total: sum(list),
+      lateTotal: late.reduce((s, x) => s + x.info.atraso, 0),
+    };
+  }).filter(r => r.list.length > 0)
+    .filter(r => r.user.name?.toLowerCase().includes(search.toLowerCase()))
+    .filter(r => !onlyLate || r.late.length > 0)
+    .sort((a, b) => b.lateTotal - a.lateTotal || b.total - a.total);
+
+  const all = {
+    credit: rows.reduce((s, r) => s + r.creditTotal, 0),
+    cash: rows.reduce((s, r) => s + r.cashTotal, 0),
+    late: rows.reduce((s, r) => s + r.lateTotal, 0),
+    lateClients: rows.filter(r => r.late.length > 0).length,
+  };
+
+  const phoneOf = (r) => r.list[0]?.o.customerPhone || r.user.phone || "";
+  const hasPhone = (r) => phoneOf(r).replace(/\D/g, "").length >= 10;
+  const firstName = (r) => (r.user.name || "").split(" ")[0] || "amig@";
+
+  const msgSaldo = (r) => {
+    let m = `Hola ${firstName(r)} 👋 Te compartimos tu estado de cuenta en *Pelusa Store* 🛍️\n📅 Corte al ${cutoff}\n`;
+    if (r.credit.length) {
+      m += `\n📅 *A CRÉDITO*\n` + r.credit.map(({ o, info }) =>
+        `• ${o.id}: saldo ${fmt(info.saldo)} (abono semanal ${fmt(info.abono)})`).join("\n")
+        + `\nSubtotal crédito: *${fmt(r.creditTotal)}*\n`;
+    }
+    if (r.cash.length) {
+      m += `\n💵 *DE CONTADO*\n` + r.cash.map(({ o, info }) =>
+        `• ${o.id}: saldo ${fmt(info.saldo)}${o.payDueDate ? ` — fecha límite ${o.payDueDate}` : ""}`).join("\n")
+        + `\nSubtotal contado: *${fmt(r.cashTotal)}*\n`;
+    }
+    m += `\n💰 *Total pendiente: ${fmt(r.total)} MXN*\n\n¡Gracias por tu confianza! 🙏`;
+    return m;
+  };
+
+  const msgCorriente = (r) => {
+    let m = `Hola ${firstName(r)} 👋 Te escribimos de *Pelusa Store* 🛍️\n\nAl corte del ${cutoff} tienes pagos atrasados:\n\n`;
+    m += r.late.map(({ o, info }) => o.type === "credito"
+      ? `⚠️ ${o.id} (crédito): debías llevar ${fmt(info.expected)}, llevas ${fmt(info.paid)} → faltan *${fmt(info.atraso)}*`
+      : `⚠️ ${o.id} (contado): venció el ${o.payDueDate} → *${fmt(info.atraso)}*`).join("\n");
+    m += `\n\n✅ Para ponerte al corriente: *${fmt(r.lateTotal)} MXN*\n\nSi ya realizaste tu pago, envíanos tu comprobante. Cualquier duda con confianza nos dices. Recuerda que tu crédito vale mucho 🌟`;
+    return m;
+  };
+
+  const waBtn = (href, label, color, disabled) => disabled ? (
+    <span style={{ fontSize: 11, color: C.muted, padding: "7px 12px", border: `1px dashed ${C.border}`, borderRadius: 8 }}>
+      {label} (sin teléfono)
+    </span>
+  ) : (
+    <a href={href} target="_blank" rel="noreferrer" style={{
+      display: "inline-flex", alignItems: "center", gap: 6, textDecoration: "none",
+      background: color + "22", border: `1px solid ${color}55`, color,
+      borderRadius: 8, padding: "7px 14px", fontSize: 12, fontWeight: 700,
+    }}>{label}</a>
+  );
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 14 }}>
+        <StatCard label="Por cobrar crédito" value={fmt(all.credit)} color={C.accent} icon="📅" />
+        <StatCard label="Por cobrar contado" value={fmt(all.cash)} color={C.green} icon="💵" />
+        <StatCard label="Atrasado" value={fmt(all.late)} color={C.red} icon="⚠️" sub={`${all.lateClients} cliente${all.lateClients !== 1 ? "s" : ""}`} />
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="🔍 Buscar cliente..." style={{ maxWidth: 220 }} />
+        <Field label="Corte al">
+          <input type="date" value={cutoff} onChange={e => setCutoff(e.target.value || today())} />
+        </Field>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: C.text, paddingBottom: 10 }}>
+          <input type="checkbox" checked={onlyLate} onChange={e => setOnlyLate(e.target.checked)} style={{ width: "auto" }} />
+          Solo atrasados
+        </label>
+      </div>
+
+      {rows.length === 0 && (
+        <div style={{ textAlign: "center", padding: 40, color: C.muted }}>
+          {onlyLate ? "No hay clientes atrasados a esa fecha 🎉" : "No hay saldos pendientes."}
+        </div>
+      )}
+
+      {rows.map(r => {
+        const isLate = r.late.length > 0;
+        const ph = hasPhone(r);
+        return (
+          <Card key={r.user.id} style={{ border: `1px solid ${isLate ? C.red + "88" : C.border}`, background: isLate ? C.redDim : undefined }}>
+            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 16 }}>{r.user.name}</div>
+                <div style={{ fontSize: 12, color: C.muted }}>{phoneOf(r) || "Sin teléfono"}</div>
+              </div>
+              <div style={{ display: "flex", gap: 18, flexWrap: "wrap", textAlign: "right" }}>
+                <div><div style={{ fontSize: 10, color: C.muted }}>CRÉDITO</div>
+                  <div style={{ fontFamily: "JetBrains Mono", fontWeight: 700, color: C.accent }}>{fmt(r.creditTotal)}</div></div>
+                <div><div style={{ fontSize: 10, color: C.muted }}>CONTADO</div>
+                  <div style={{ fontFamily: "JetBrains Mono", fontWeight: 700, color: C.green }}>{fmt(r.cashTotal)}</div></div>
+                <div><div style={{ fontSize: 10, color: C.muted }}>TOTAL</div>
+                  <div style={{ fontFamily: "JetBrains Mono", fontWeight: 700 }}>{fmt(r.total)}</div></div>
+                {isLate && <div><div style={{ fontSize: 10, color: C.red }}>PARA ESTAR AL CORRIENTE</div>
+                  <div style={{ fontFamily: "JetBrains Mono", fontWeight: 800, color: C.red }}>{fmt(r.lateTotal)}</div></div>}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14, alignItems: "center" }}>
+              {waBtn(buildWALink(msgSaldo(r), phoneOf(r)), "📲 Enviar saldo pendiente", "#25D366", !ph)}
+              {isLate && waBtn(buildWALink(msgCorriente(r), phoneOf(r)), "⚠️ Enviar monto para estar al corriente", "#f87171", !ph)}
+              <Btn size="sm" variant="ghost" onClick={() => setOpen(s => ({ ...s, [r.user.id]: !s[r.user.id] }))}>
+                {open[r.user.id] ? "Ocultar pedidos" : `Ver pedidos (${r.list.length})`}
+              </Btn>
+            </div>
+
+            {open[r.user.id] && (
+              <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8 }}>
+                {r.list.map(({ o, info }) => (
+                  <div key={o.id} style={{
+                    padding: "10px 12px", borderRadius: 10, fontSize: 13,
+                    background: info.vencido ? C.redDim : C.bg,
+                    border: `1px solid ${info.vencido ? C.red + "66" : C.border}`,
+                  }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                      <strong style={{ color: info.vencido ? C.red : C.text }}>{o.id} · {o.type === "credito" ? "Crédito" : "Contado"}</strong>
+                      <span style={{ fontFamily: "JetBrains Mono", fontWeight: 700 }}>Saldo {fmt(info.saldo)}</span>
+                    </div>
+                    {o.type === "credito" ? (
+                      <div style={{ color: C.muted, marginTop: 4 }}>
+                        Primer abono {info.first} · {info.weeks} sem × {fmt(info.abono)} · Debería llevar {fmt(info.expected)} ({info.due} de {info.weeks}) · Lleva {fmt(info.paid)}
+                      </div>
+                    ) : (
+                      <div style={{ color: C.muted, marginTop: 4 }}>
+                        {o.payDueDate ? `Fecha límite ${o.payDueDate}` : "Sin fecha límite"}
+                      </div>
+                    )}
+                    {info.vencido && (
+                      <div style={{ color: C.red, fontWeight: 700, marginTop: 4 }}>
+                        ⚠️ Atrasado: {fmt(info.atraso)} para estar al corriente
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        );
+      })}
+
+      <div style={{ fontSize: 11, color: C.muted }}>
+        💡 Los abonos se esperan cada 7 días desde la fecha del primer abono. El monto para estar al corriente no incluye el 5% de interés por atraso.
+      </div>
+    </div>
+  );
+};
+
+// ═══════════════════════════════════════════════════════════════
 //  OBSEQUIOS / SORTEOS
 // ═══════════════════════════════════════════════════════════════
 const GiveawayAdmin = () => {
@@ -2949,6 +3142,7 @@ const ADMIN_TABS = [
   { id: "products", label: "📦 Productos" },
   { id: "orders", label: "📋 Pedidos" },
   { id: "users", label: "👥 Clientes" },
+  { id: "balances", label: "💰 Saldos" },
   { id: "bank", label: "🏦 Cuentas" },
   { id: "giveaways", label: "🎁 Obsequios" },
 ];
@@ -3218,6 +3412,7 @@ export default function App() {
           {tab === "products" && isAdmin && <AdminProducts products={products} setProducts={setProductsFirebase} categories={categories} setCategories={setCategories} />}
           {tab === "orders" && isAdmin && <AdminOrders orders={orders} setOrders={setOrdersFirebase} users={users} products={products} />}
           {tab === "users" && isAdmin && <AdminUsers users={users} orders={orders} setUsers={setUsers} />}
+          {tab === "balances" && isAdmin && <AdminBalances orders={orders} users={users} />}
           {tab === "bank" && isAdmin && <BankInfo />}
           {tab === "giveaways" && isAdmin && <GiveawayAdmin />}
         </div>
