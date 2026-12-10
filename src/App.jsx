@@ -1647,9 +1647,18 @@ const AdminOrders = ({ orders, setOrders, users, products }) => {
   const [newOrder, setNewOrder] = useState({ userId: "", items: [], type: "contado", payDueDate: "", semanasTotal: 5, note: "" });
   const [newItem, setNewItem] = useState({ productId: "", name: "", price: "", qty: 1 });
 
-  const filtered = filter === "todos" ? orders : orders.filter(o =>
+  const [clientFilter, setClientFilter] = useState("todos");
+  const clientOptions = Object.values(orders.reduce((acc, o) => {
+    const k = o.userId || o.customerName;
+    if (!acc[k]) acc[k] = { key: k, name: o.customerName || "Sin nombre", n: 0 };
+    acc[k].n++;
+    return acc;
+  }, {})).sort((x, y) => x.name.localeCompare(y.name));
+  const byStatus = filter === "todos" ? orders : orders.filter(o =>
     filter === "credito" ? o.type === "credito" && o.status === "activo" : o.status === filter
   );
+  const filtered = clientFilter === "todos" ? byStatus
+    : byStatus.filter(o => (o.userId || o.customerName) === clientFilter);
 
   const addAbono = async (orderId) => {
     const amt = +abonoAmt;
@@ -1867,6 +1876,20 @@ const AdminOrders = ({ orders, setOrders, users, products }) => {
           </div>
         </div>
       )}
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={{ fontSize: 12, color: C.muted, fontWeight: 600 }}>👤 Cliente:</span>
+        <select value={clientFilter} onChange={e => setClientFilter(e.target.value)} style={{ maxWidth: 260 }}>
+          <option value="todos">Todos los clientes</option>
+          {clientOptions.map(c => <option key={c.key} value={c.key}>{c.name} ({c.n})</option>)}
+        </select>
+        {clientFilter !== "todos" && (
+          <button onClick={() => setClientFilter("todos")} style={{
+            background: "none", border: `1px solid ${C.border}`, color: C.muted,
+            borderRadius: 999, padding: "5px 14px", fontSize: 12, cursor: "pointer",
+          }}>✕ Quitar filtro</button>
+        )}
+      </div>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
         {[["todos", "Todos"], ["pendiente_pago", "Pago pendiente"], ["activo", "En crédito"], ["pagado", "Pagados"], ["cancelado", "Cancelados"]].map(([v, l]) => (
