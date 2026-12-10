@@ -3134,6 +3134,101 @@ const AdminStats = ({ orders, products, users }) => {
   );
 };
 
+
+// ═══════════════════════════════════════════════════════════════
+//  ADMIN: TOP CLIENTES CUMPLIDOS (monto de compras + al corriente)
+// ═══════════════════════════════════════════════════════════════
+const AdminTopCumplidos = ({ orders, users }) => {
+  const [cutoff, setCutoff] = useState(today());
+  const [topN, setTopN] = useState(10);
+  const [showExcluded, setShowExcluded] = useState(false);
+
+  const rows = users.map(u => {
+    const mine = orders.filter(o => o.userId === u.id && o.status !== "cancelado");
+    const debts = mine
+      .filter(o => (o.status === "activo" || o.status === "pendiente_pago") && (o.saldoPendiente ?? o.total) > 0)
+      .map(o => ({ o, info: orderDebtInfo(o, cutoff) }));
+    const late = debts.filter(x => x.info.vencido);
+    return {
+      user: u,
+      total: mine.reduce((s, o) => s + o.total, 0),
+      count: mine.length,
+      saldo: debts.reduce((s, x) => s + x.info.saldo, 0),
+      lateTotal: late.reduce((s, x) => s + x.info.atraso, 0),
+      lateCount: late.length,
+      liquidados: mine.filter(o => o.status === "pagado").length,
+    };
+  }).filter(r => r.count > 0);
+
+  const cumplidos = rows.filter(r => r.lateCount === 0).sort((a, b) => b.total - a.total).slice(0, topN);
+  const excluidos = rows.filter(r => r.lateCount > 0).sort((a, b) => b.total - a.total);
+  const medal = i => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `#${i + 1}`);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 14 }}>
+        <StatCard label="Clientes al corriente" value={rows.length - excluidos.length} color={C.green} icon="✅" />
+        <StatCard label="Clientes atrasados" value={excluidos.length} color={C.red} icon="⚠️" />
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <Field label="Corte al">
+          <input type="date" value={cutoff} onChange={e => setCutoff(e.target.value || today())} />
+        </Field>
+        <Field label="Mostrar top">
+          <select value={topN} onChange={e => setTopN(Number(e.target.value))}>
+            {[10, 20, 30].map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </Field>
+      </div>
+
+      <Card>
+        <h3 style={{ fontFamily: "Cinzel", fontWeight: 700, marginBottom: 6 }}>🏅 Top {topN} clientes cumplidos</h3>
+        <div style={{ fontSize: 12, color: C.muted, marginBottom: 14 }}>
+          Ordenados por monto total comprado (sin pedidos cancelados). Solo entran clientes sin pagos atrasados al corte.
+        </div>
+        {cumplidos.length === 0 && <div style={{ color: C.muted, fontSize: 13 }}>Aún no hay clientes cumplidos con compras.</div>}
+        {cumplidos.map((r, i) => (
+          <div key={r.user.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
+            padding: "10px 0", borderBottom: `1px solid ${C.border}` }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+              <div style={{ fontFamily: "JetBrains Mono", fontSize: 13, color: C.muted, width: 30 }}>{medal(i)}</div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>{r.user.name}</div>
+                <div style={{ fontSize: 11, color: C.muted }}>
+                  {r.count} pedido{r.count !== 1 ? "s" : ""} · {r.liquidados} liquidado{r.liquidados !== 1 ? "s" : ""}
+                  {r.saldo > 0 ? ` · saldo ${fmt(r.saldo)}` : ""}
+                </div>
+              </div>
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontFamily: "JetBrains Mono", color: C.accent, fontWeight: 700 }}>{fmt(r.total)}</div>
+              <div style={{ fontSize: 10, color: C.green, fontWeight: 700 }}>✅ Al corriente</div>
+            </div>
+          </div>
+        ))}
+      </Card>
+
+      {excluidos.length > 0 && (
+        <Card>
+          <button onClick={() => setShowExcluded(v => !v)} style={{ background: "none", border: "none", color: C.red, fontWeight: 700, fontSize: 13, cursor: "pointer", padding: 0 }}>
+            {showExcluded ? "▲" : "▼"} Compran mucho pero van atrasados ({excluidos.length})
+          </button>
+          {showExcluded && excluidos.slice(0, 20).map(r => (
+            <div key={r.user.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${C.border}`, fontSize: 13 }}>
+              <div>
+                <div style={{ fontWeight: 600 }}>{r.user.name}</div>
+                <div style={{ fontSize: 11, color: C.red }}>Atrasado {fmt(r.lateTotal)}</div>
+              </div>
+              <span style={{ fontFamily: "JetBrains Mono", color: C.muted }}>{fmt(r.total)}</span>
+            </div>
+          ))}
+        </Card>
+      )}
+    </div>
+  );
+};
+
 // ═══════════════════════════════════════════════════════════════
 //  APP PRINCIPAL
 // ═══════════════════════════════════════════════════════════════
@@ -3143,6 +3238,7 @@ const ADMIN_TABS = [
   { id: "orders", label: "📋 Pedidos" },
   { id: "users", label: "👥 Clientes" },
   { id: "balances", label: "💰 Saldos" },
+  { id: "topcumplidos", label: "🏅 Top cumplidos" },
   { id: "bank", label: "🏦 Cuentas" },
   { id: "giveaways", label: "🎁 Obsequios" },
 ];
@@ -3413,6 +3509,7 @@ export default function App() {
           {tab === "orders" && isAdmin && <AdminOrders orders={orders} setOrders={setOrdersFirebase} users={users} products={products} />}
           {tab === "users" && isAdmin && <AdminUsers users={users} orders={orders} setUsers={setUsers} />}
           {tab === "balances" && isAdmin && <AdminBalances orders={orders} users={users} />}
+          {tab === "topcumplidos" && isAdmin && <AdminTopCumplidos orders={orders} users={users} />}
           {tab === "bank" && isAdmin && <BankInfo />}
           {tab === "giveaways" && isAdmin && <GiveawayAdmin />}
         </div>
